@@ -99,7 +99,10 @@ const server = createServer((request, response) => handle(request, response));
 server.on("upgrade", (request, socket, head) => {
   const pathname = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`).pathname;
   if (pathname !== "/api/market/ws") {
-    socket.destroy();
+    app.getUpgradeHandler()(request, socket, head).catch((error) => {
+      console.error("Next.js WebSocket upgrade failed:", error);
+      socket.destroy();
+    });
     return;
   }
   const origin = request.headers.origin;
@@ -117,6 +120,17 @@ wss.on("connection", (client) => {
   client.on("message", (raw) => {
     try {
       const message = JSON.parse(raw.toString());
+      if (message.type === "refresh") {
+        if (upstream?.readyState === WebSocket.OPEN) {
+          for (const symbol of desiredSymbols()) {
+            upstream.send(JSON.stringify({ type: "unsubscribe", symbol }));
+            upstream.send(JSON.stringify({ type: "subscribe", symbol }));
+          }
+        } else {
+          reconcileSubscriptions();
+        }
+        return;
+      }
       if (message.type !== "subscribe" || !Array.isArray(message.symbols)) return;
       const symbols = message.symbols
         .filter((symbol) => typeof symbol === "string")
