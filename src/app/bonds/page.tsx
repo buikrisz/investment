@@ -23,7 +23,7 @@ type Holding = {
   bondCurrency?: "HUF" | "EUR";
 };
 type BondProduct = { id: string; type: string; series: string; name: string; maturityDate: string | null; issueDate: string | null; currency: "HUF" | "EUR"; currentPrice: number | null; rate: number | null; rateMin: number | null; rateMax: number | null; rateMode: "fixed" | "variable" | "stepped" | "discount"; rateHistory: Array<{ validFrom: string; validTo: string | null; rate: number }>; underIssue: boolean; tenor: string | null; updatedAt: string };
-type Projection = { holding: Holding; product?: BondProduct; maturity: string; currency: "HUF" | "EUR"; rate: number | null; rateMode: NonNullable<Holding["bondRateMode"]>; maturityValue: number; gain: number; points: Array<{ date: string; value: number; interest: number }> };
+type Projection = { holding: Holding; product?: BondProduct; maturity: string; currency: "HUF" | "EUR"; rate: number | null; rateMode: NonNullable<Holding["bondRateMode"]>; maturityValue: number; gain: number; yearlyInterest: Array<{ year: number; interest: number }>; points: Array<{ date: string; value: number; interest: number }> };
 type Portfolio = { profiles: string[]; holdings: Holding[] };
 
 const money = (value: number, currency: string) => new Intl.NumberFormat("hu-HU", { style: "currency", currency, maximumFractionDigits: currency === "HUF" ? 0 : 2 }).format(value);
@@ -97,6 +97,18 @@ export default function BondsPage() {
         if (rateMode === "discount") return purchaseCost + (principal - purchaseCost) * Math.min(1, elapsed / termDays);
         return principal + interestThrough(date);
       };
+      const yearlyInterest: Projection["yearlyInterest"] = [];
+      for (let year = boughtDate.getFullYear(); year <= maturityDate.getFullYear(); year += 1) {
+        const yearStart = new Date(`${year}-01-01T12:00:00`);
+        const yearEnd = new Date(`${year + 1}-01-01T12:00:00`);
+        const periodStart = yearStart > boughtDate ? yearStart : boughtDate;
+        const periodEnd = yearEnd < maturityDate ? yearEnd : maturityDate;
+        if (periodEnd <= periodStart) continue;
+        const interest = rateMode === "discount"
+          ? valueAt(periodEnd) - valueAt(periodStart)
+          : interestThrough(periodEnd) - interestThrough(periodStart);
+        yearlyInterest.push({ year, interest: Math.max(0, interest) });
+      }
       const points: Projection["points"] = [];
       if (todayDate < maturityDate) points.push({ date: today, value: valueAt(todayDate), interest: rateMode === "discount" ? valueAt(todayDate) - purchaseCost : valueAt(todayDate) - principal });
       let year = todayDate.getFullYear();
@@ -109,9 +121,36 @@ export default function BondsPage() {
       }
       points.push({ date: maturity, value: rateMode === "discount" ? principal : principal + totalInterest, interest: totalInterest });
       const maturityValue = points.at(-1)?.value ?? principal;
-      return { holding, product, maturity, currency, rate, rateMode, maturityValue, gain: rateMode === "discount" ? Math.max(0, principal - purchaseCost) : totalInterest, points };
+      return { holding, product, maturity, currency, rate, rateMode, maturityValue, gain: rateMode === "discount" ? Math.max(0, principal - purchaseCost) : totalInterest, yearlyInterest, points };
     }).filter((item): item is Projection => item !== null).sort((a, b) => a.maturity.localeCompare(b.maturity));
   }, [portfolio.holdings, products, today]);
+
+  const typeBreakdown = useMemo(() => {
+    const groups = new Map<string, { type: string; currency: "HUF" | "EUR"; principal: number; maturityValue: number; count: number }>();
+    for (const plan of projections) {
+      const type = plan.holding.bondType ?? plan.holding.name;
+      const key = `${type}:${plan.currency}`;
+      const group = groups.get(key) ?? { type, currency: plan.currency, principal: 0, maturityValue: 0, count: 0 };
+      group.principal += plan.holding.quantity;
+      group.maturityValue += plan.maturityValue;
+      group.count += 1;
+      groups.set(key, group);
+    }
+    return [...groups.values()].sort((a, b) => a.type.localeCompare(b.type, "hu") || a.currency.localeCompare(b.currency));
+  }, [projections]);
+
+  const yearlyTotals = useMemo(() => {
+    const groups = new Map<string, { year: number; currency: "HUF" | "EUR"; interest: number }>();
+    for (const plan of projections) {
+      for (const item of plan.yearlyInterest) {
+        const key = `${item.year}:${plan.currency}`;
+        const group = groups.get(key) ?? { year: item.year, currency: plan.currency, interest: 0 };
+        group.interest += item.interest;
+        groups.set(key, group);
+      }
+    }
+    return [...groups.values()].sort((a, b) => a.year - b.year || a.currency.localeCompare(b.currency));
+  }, [projections]);
 
   const modeLabel = (mode: Projection["rateMode"]) => mode === "fixed" ? "Fix" : mode === "stepped" ? "Lépcsős" : mode === "discount" ? "Diszkont" : "Változó";
   const noPlan = portfolio.holdings.filter((holding) => holding.kind === "Állampapír" && holding.status === "active" && !holding.maturity);
@@ -121,11 +160,14 @@ export default function BondsPage() {
     <div className="profiles-content bonds-content"><div className="eyebrow">ÁLLAMPAPÍR-KEZELÉS</div><div className="profiles-title-row"><div><h1>Lejárati tervek</h1><p>Állampapírjaid becsült kamatai és lejáratkori összege, lejáratig tartással.</p></div><a className="primary-button bond-add-button" href="/?add=bond">+ Állampapír hozzáadása</a></div>
       <div className="bond-data-note"><strong>Hivatalos kamat- és sorozatadatok</strong><span>Az allampapir.hu nyilvános adatai alapján, automatikusan frissítve. {updatedAt && `Utolsó adatfrissítés: ${new Intl.DateTimeFormat("hu-HU", { dateStyle: "short", timeStyle: "short" }).format(new Date(updatedAt))}.`}</span></div>
       {error && <p className="profiles-error" role="alert">{error}</p>}
-      {loading ? <div className="profiles-empty">Állampapírok betöltése…</div> : projections.length === 0 ? <div className="bond-empty"><h2>Még nincs tervezhető állampapír</h2><p>Válassz hivatalos sorozatot a befektetés hozzáadásakor; a típus, kamat és lejárat automatikusan kitöltődik.</p><a className="primary-button" href="/?add=bond">Állampapír hozzáadása</a></div> : <section className="bond-plan-list">{projections.map((plan) => {
+      {loading ? <div className="profiles-empty">Állampapírok betöltése…</div> : projections.length === 0 ? <div className="bond-empty"><h2>Még nincs tervezhető állampapír</h2><p>Válassz hivatalos sorozatot a befektetés hozzáadásakor; a típus, kamat és lejárat automatikusan kitöltődik.</p><a className="primary-button" href="/?add=bond">Állampapír hozzáadása</a></div> : <><section className="bond-analytics-grid" aria-label="Állampapír összesítők">
+        <article className="bond-analytics-card"><div className="bond-analytics-heading"><div><h2>Állomány típusonként</h2><p>Névérték és becsült lejáratkori összeg</p></div><span>{typeBreakdown.length} csoport</span></div>{typeBreakdown.length === 0 ? <p className="bond-chart-empty">Nincs megjeleníthető állomány.</p> : <div className="bond-chart-list">{typeBreakdown.map((group) => { const max = Math.max(1, ...typeBreakdown.filter((item) => item.currency === group.currency).map((item) => item.principal)); return <div className="bond-chart-row" key={`${group.type}:${group.currency}`}><div className="bond-chart-label"><strong>{group.type}</strong><span>{group.count} pozíció · {group.currency}</span></div><div className="bond-bar-track" role="img" aria-label={`${group.type}: ${money(group.principal, group.currency)} névérték`}><span style={{ width: `${Math.max(1, group.principal / max * 100)}%` }}/></div><div className="bond-chart-values"><strong>{money(group.principal, group.currency)}</strong><span>lejáratkor {money(group.maturityValue, group.currency)}</span></div></div>; })}</div>}</article>
+        <article className="bond-analytics-card"><div className="bond-analytics-heading"><div><h2>Éves kamat összesen</h2><p>Vételtől a lejáratig, pénznemenként</p></div><span>{yearlyTotals.length ? `${Math.min(...yearlyTotals.map((item) => item.year))}–${Math.max(...yearlyTotals.map((item) => item.year))}` : "—"}</span></div>{yearlyTotals.length === 0 ? <p className="bond-chart-empty">Nincs éves kamatadat.</p> : <><div className="bond-chart-legend"><span><i className="bond-huf-dot"/> HUF</span><span><i className="bond-eur-dot"/> EUR</span></div><div className="bond-year-chart">{[...new Set(yearlyTotals.map((item) => item.year))].map((year) => { const huf = yearlyTotals.find((item) => item.year === year && item.currency === "HUF")?.interest ?? 0; const eur = yearlyTotals.find((item) => item.year === year && item.currency === "EUR")?.interest ?? 0; const maxHuf = Math.max(1, ...yearlyTotals.filter((item) => item.currency === "HUF").map((item) => item.interest)); const maxEur = Math.max(1, ...yearlyTotals.filter((item) => item.currency === "EUR").map((item) => item.interest)); return <div className="bond-year-row" key={year}><strong>{year}</strong><div className="bond-year-bars">{huf > 0 && <div className="bond-year-bar-line"><span className="bond-huf-fill" style={{ width: `${Math.max(1, huf / maxHuf * 100)}%` }}/><small>{money(huf, "HUF")}</small></div>}{eur > 0 && <div className="bond-year-bar-line"><span className="bond-eur-fill" style={{ width: `${Math.max(1, eur / maxEur * 100)}%` }}/><small>{money(eur, "EUR")}</small></div>}</div></div>; })}</div><p className="bond-chart-note">A már ismert kamatperiódusokkal számol; a jövőben még nem közölt változó kamatok a jelenlegi kamatszinten becsültek.</p></>}</article>
+      </section><section className="bond-plan-list">{projections.map((plan) => {
         const rateText = plan.rate === null ? "Kamatadat nem érhető el" : plan.product && plan.product.rateMin !== null && plan.product.rateMax !== null && plan.product.rateMin !== plan.product.rateMax ? `${plan.product.rateMin.toLocaleString("hu-HU")}–${plan.product.rateMax.toLocaleString("hu-HU")}%` : `${plan.rate.toLocaleString("hu-HU")}%`;
         const daysLeft = Math.max(0, Math.ceil((new Date(`${plan.maturity}T12:00:00`).getTime() - new Date(`${today}T12:00:00`).getTime()) / 86_400_000));
         return <article className="bond-plan-card" key={plan.holding.id}><div className="bond-plan-head"><div><div className="bond-series-label">{plan.holding.bondType ?? plan.holding.name}</div><h2>{plan.holding.bondSeries ?? plan.holding.ticker}</h2><p>{plan.holding.profile} · vásárlás {plan.holding.boughtAt}</p></div><span className="bond-kind-pill">{modeLabel(plan.rateMode)} kamat</span></div><div className="bond-plan-metrics"><div><span>Jelenlegi névérték</span><strong>{money(plan.holding.quantity, plan.currency)}</strong></div><div><span>Aktuális kamat</span><strong>{rateText}</strong></div><div><span>Lejáratig</span><strong>{daysLeft ? `${daysLeft} nap` : "Lejárt"}</strong></div><div><span>Teljes összeg kamatokkal</span><strong>{money(plan.maturityValue, plan.currency)}</strong></div><div><span>Összes kamat a vételtől</span><strong className={plan.gain >= 0 ? "positive-text" : "negative-text"}>{money(plan.gain, plan.currency)}</strong></div></div><details className="bond-projection-details"><summary>Éves kamatterv megnyitása</summary><div className="bond-projection-table"><div className="bond-projection-row bond-projection-header"><span>Dátum</span><span>Tőke + összesített kamat</span><span>Kamat összesen a vételtől</span></div>{plan.points.map((point) => <div className="bond-projection-row" key={point.date}><span>{dateText(point.date)}</span><strong>{money(point.value, plan.currency)}</strong><span>{money(point.interest, plan.currency)}</span></div>)}</div></details><p className="bond-assumption">{plan.rateMode === "discount" ? "A diszkontkincstárjegy terve a vételártól a lejáratkori névértékkel számol; a köztes érték egyenletes becslés." : plan.rateMode === "fixed" ? "A terv a vásárlási dátumtól számolja a fix kamatot. A kifizetett kamatot összesíti, de nem számolja újra befektetett tőkeként." : plan.rateMode === "stepped" ? "A forrásban szereplő múltbeli kamatperiódusokat alkalmazza; a jövőbeni, még nem közölt lépcsőknél a jelenlegi kamat marad becslési alap." : "A forrásban szereplő múltbeli kamatperiódusokat alkalmazza; a még nem ismert jövőbeli változó kamatnál a jelenlegi kamatszinttel becsül."}</p></article>;
-      })}</section>}
+      })}</section></>}
       {!loading && noPlan.length > 0 && <p className="profiles-error">{noPlan.length} állampapír pozíciónál nincs lejárat megadva; ezekhez nem készült kamatterv.</p>}
       <p className="bond-method-note">A terv a vásárlási dátumtól a lejáratig összesíti a becsült kamatot. A korábban kifizetett kamat szerepel a teljes hozamban, de nem jelenik meg aktuális kötvényértékként, és nem számít újrabefektetett tőkének.</p>
     </div>
