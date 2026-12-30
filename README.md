@@ -1,36 +1,23 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# folio. — Investment portfolio
 
-## Getting Started
-
-First, run the development server:
+## Local development
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open http://localhost:3000.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Finnhub setup
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+1. Create a Finnhub account and copy the API key from its dashboard.
+2. Copy `.env.example` to `.env.local`.
+3. Set `FINNHUB_API_KEY` in `.env.local` to the key from your Finnhub account.
+4. Restart `npm run dev`.
 
-## Learn More
+The API key is read by the Node server and Next.js API route. It is not sent to browser code. The Node server keeps one shared Finnhub WebSocket connection and relays trades to connected app sessions. US stock prices also load once from Finnhub's quote endpoint when the portfolio opens. Crypto ticker entries default to Binance USDT pairs; an explicit Finnhub symbol such as `BINANCE:BTCUSDT` can be entered when needed.
 
-To learn more about Next.js, take a look at the following resources:
+Finnhub documents its Trades WebSocket for US stocks, forex and crypto, and notes that one API key can open only one connection at a time. Access, symbol limits, and real-time availability depend on the Finnhub plan and the market. See the [Finnhub Trades WebSocket documentation](https://finnhub.io/docs/api/websocket-trades).
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+The WebSocket proxy requires a persistent Node.js server. A serverless-only deployment will need a separate persistent WebSocket service.
