@@ -25,7 +25,7 @@ type MarketAsset = { symbol: string; displaySymbol: string; description: string;
 
 const money = (value: number, currency = "HUF") => new Intl.NumberFormat("hu-HU", { style: "currency", currency, maximumFractionDigits: currency === "HUF" ? 0 : 2 }).format(value);
 const compactMoney = (value: number) => new Intl.NumberFormat("hu-HU", { notation: "compact", maximumFractionDigits: 1 }).format(value) + " Ft";
-const compactUsd = (value: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 }).format(value);
+const compactUsd = (value: number) => value === 0 ? "$0" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 }).format(value);
 const dateLabel = (value: string) => new Intl.DateTimeFormat("hu-HU", { year: "numeric", month: "short", day: "numeric" }).format(new Date(`${value}T12:00:00`));
 const marketSymbol = (holding: Holding) => {
   if (holding.marketSymbol) return holding.marketSymbol.toUpperCase();
@@ -58,10 +58,12 @@ export default function Home() {
   const [holdings, setHoldings] = useState(initialHoldings);
   const [profile, setProfile] = useState("Mindegyik profil");
   const [tab, setTab] = useState<"Összes" | AssetKind>("Összes");
-  const [modal, setModal] = useState<"investment" | "profile" | "close" | null>(null);
+  const [modal, setModal] = useState<"investment" | "profile" | "close" | "delete" | null>(null);
   const [closeTarget, setCloseTarget] = useState<Holding | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Holding | null>(null);
   const [closeForm, setCloseForm] = useState({ date: "", price: "" });
   const [ready, setReady] = useState(false);
+  const [storageStatus, setStorageStatus] = useState<"connecting" | "saved" | "error">("connecting");
   const [newProfile, setNewProfile] = useState("");
   const [todayLabel, setTodayLabel] = useState("");
   const [feedStatus, setFeedStatus] = useState<"connecting" | "connected" | "missing-key" | "error" | "reconnecting" | "idle">("connecting");
@@ -78,26 +80,59 @@ export default function Home() {
   const [form, setForm] = useState({ profile: "Saját portfólió", kind: "Állampapír" as AssetKind, name: "", ticker: "", marketSymbol: "", boughtAt: "", quantity: "", buyPrice: "", currentPrice: "", maturity: "" });
 
   useEffect(() => {
-    const saved = localStorage.getItem("investment-dashboard-v1");
-    if (saved) {
+    let cancelled = false;
+    void (async () => {
       try {
-        const data = JSON.parse(saved) as { profiles?: string[]; holdings?: Holding[] };
-        const cleanedHoldings = (data.holdings || []).filter((item) => !["h1", "h2", "h3", "h4", "h5"].includes(item.id));
-        if (data.profiles?.length) {
-          const usedProfiles = new Set(cleanedHoldings.map((item) => item.profile));
-          setProfiles([...new Set(["Saját portfólió", ...data.profiles.filter((item) => item !== "Hosszú táv" || usedProfiles.has(item))])]);
+        const response = await fetch("/api/portfolio", { cache: "no-store" });
+        if (!response.ok) throw new Error("MongoDB load failed");
+        const result = await response.json() as { portfolio: { profiles: string[]; holdings: Holding[] } | null };
+        let nextProfiles = ["Saj?t portf?li?"];
+        let nextHoldings: Holding[] = [];
+        if (result.portfolio) {
+          nextProfiles = result.portfolio.profiles;
+          nextHoldings = result.portfolio.holdings;
+        } else {
+          const saved = localStorage.getItem("investment-dashboard-v1");
+          if (saved) {
+            try {
+              const data = JSON.parse(saved) as { profiles?: string[]; holdings?: Holding[] };
+              nextHoldings = (data.holdings || []).filter((item) => !["h1", "h2", "h3", "h4", "h5"].includes(item.id));
+              if (data.profiles?.length) {
+                const usedProfiles = new Set(nextHoldings.map((item) => item.profile));
+                nextProfiles = [...new Set(["Saj?t portf?li?", ...data.profiles.filter((item) => item !== "Hossz? t?v" || usedProfiles.has(item))])];
+              }
+            } catch { /* Ignore malformed legacy browser data. */ }
+          }
+          const migrate = await fetch("/api/portfolio", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profiles: nextProfiles, holdings: nextHoldings }) });
+          if (!migrate.ok) throw new Error("MongoDB migration failed");
         }
-        setHoldings(cleanedHoldings);
-      } catch { /* use the starter portfolio if browser storage is invalid */ }
-    }
-    setForm((value) => ({ ...value, boughtAt: value.boughtAt || new Date().toISOString().slice(0, 10) }));
-    setTodayLabel(new Intl.DateTimeFormat("hu-HU", { weekday: "long", year: "numeric", month: "long", day: "numeric" }).format(new Date()).toLocaleUpperCase("hu-HU"));
-    setReady(true);
+        if (!cancelled) {
+          setProfiles(nextProfiles);
+          setHoldings(nextHoldings);
+          setStorageStatus("saved");
+        }
+      } catch {
+        if (!cancelled) setStorageStatus("error");
+      } finally {
+        if (!cancelled) {
+          setForm((value) => ({ ...value, boughtAt: value.boughtAt || new Date().toISOString().slice(0, 10) }));
+          setTodayLabel(new Intl.DateTimeFormat("hu-HU", { weekday: "long", year: "numeric", month: "long", day: "numeric" }).format(new Date()).toLocaleUpperCase("hu-HU"));
+          setReady(true);
+        }
+      }
+    })();
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
-    if (ready) localStorage.setItem("investment-dashboard-v1", JSON.stringify({ profiles, holdings }));
-  }, [profiles, holdings, ready]);
+    if (!ready || storageStatus === "error") return;
+    const timer = window.setTimeout(() => {
+      void fetch("/api/portfolio", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profiles, holdings }) })
+        .then((response) => { if (!response.ok) throw new Error("MongoDB save failed"); setStorageStatus("saved"); })
+        .catch(() => setStorageStatus("error"));
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [profiles, holdings, ready, storageStatus]);
 
   const watchSymbolsKey = useMemo(() => {
     const assets = holdings.filter((item) => item.status === "active" && item.kind !== "Állampapír").map(marketSymbol);
@@ -284,7 +319,7 @@ export default function Home() {
       </aside>
 
       <section className="main-area" id="home">
-        <header className="topbar"><div className="breadcrumb">Portfólió <span>/</span> <strong>Áttekintés</strong></div><div className="top-actions"><span className={`market-status ${feedStatus}`}><i/>{feedStatus === "connected" ? "Finnhub \u00e9l\u0151" : feedStatus === "missing-key" ? "API-kulcs sz\u00fcks\u00e9ges" : feedStatus === "error" ? "Adatkapcsolati hiba" : feedStatus === "idle" ? "Nincs k\u00f6vetett eszk\u00f6z" : "Finnhub kapcsol\u00f3dik"}</span><button className={`refresh-button ${refreshing ? "is-refreshing" : ""}`} onClick={forceRefresh} disabled={refreshing} title="Árfolyamok frissítése" aria-label="Árfolyamok frissítése"><Icon name="refresh" size={16}/><span>{refreshing ? "Frissítés…" : "Frissítés"}</span></button><button className="icon-button notification" aria-label="Értesítések"><Icon name="bell"/><i/></button><div className="top-avatar">B</div></div></header>
+        <header className="topbar"><div className="breadcrumb">Portfólió <span>/</span> <strong>Áttekintés</strong></div><div className="top-actions"><span className={`market-status ${storageStatus === "error" ? "error" : storageStatus === "connecting" ? "connecting" : "connected"}`}><i/>{storageStatus === "error" ? "MongoDB ment?si hiba" : storageStatus === "connecting" ? "MongoDB kapcsol?dik" : "MongoDB mentve"}</span><span className={`market-status ${feedStatus}`}><i/>{feedStatus === "connected" ? "Finnhub \u00e9l\u0151" : feedStatus === "missing-key" ? "API-kulcs sz\u00fcks\u00e9ges" : feedStatus === "error" ? "Adatkapcsolati hiba" : feedStatus === "idle" ? "Nincs k\u00f6vetett eszk\u00f6z" : "Finnhub kapcsol\u00f3dik"}</span><button className={`refresh-button ${refreshing ? "is-refreshing" : ""}`} onClick={forceRefresh} disabled={refreshing} title="Árfolyamok frissítése" aria-label="Árfolyamok frissítése"><Icon name="refresh" size={16}/><span>{refreshing ? "Frissítés…" : "Frissítés"}</span></button><button className="icon-button notification" aria-label="Értesítések"><Icon name="bell"/><i/></button><div className="top-avatar">B</div></div></header>
         <div className="content-wrap">
           <div className="page-heading"><div><div className="eyebrow">{todayLabel || "PORTFÓLIÓ ÁTTEKINTÉS"}</div><h1>Jó napot, Befektető <span>✳</span></h1><p>Kövesd egy helyen, hogyan alakul a portfóliód.</p></div><button className="primary-button" onClick={() => setModal("investment")}><Icon name="plus" size={18}/> Befektetés hozzáadása</button></div>
 
@@ -303,13 +338,13 @@ export default function Home() {
               const pnl = (item.currentPrice - item.buyPrice) * item.quantity * 1;
               const cost = item.buyPrice * item.quantity * 1;
               const currency = isBond ? "HUF" : "USD";
-              return <tr key={item.id}><td><div className="asset-cell"><span className={`ticker-icon ${item.kind === "Állampapír" ? "ticker-bond" : item.kind === "Crypto" ? "ticker-crypto" : "ticker-stock"}`}>{item.kind === "Állampapír" ? "₣" : item.kind === "Crypto" ? "₿" : item.ticker.slice(0, 1)}</span><span><strong>{item.name}</strong><small>{item.ticker} <i>·</i> {item.kind}</small></span></div></td><td><span className="profile-tag">{item.profile}</span></td><td className="date-cell">{dateLabel(item.boughtAt)}</td><td className="align-right numeric">{new Intl.NumberFormat("hu-HU", { maximumFractionDigits: 4 }).format(item.quantity)} <span className="unit">{item.kind === "Állampapír" ? "Ft névérték" : item.kind === "Crypto" ? "db" : "db"}</span></td><td className="align-right numeric">{money(item.buyPrice, currency)}{item.kind === "Állampapír" ? " / 1 Ft" : ""}</td><td className="align-right numeric">{money(item.quantity * item.currentPrice * (isBond ? 1 : 1), isBond ? "HUF" : "USD")}</td><td className="align-right"><span className={`pnl-badge ${pnl >= 0 ? "pnl-up" : "pnl-down"}`}>{pnl >= 0 ? "+" : "−"}{Math.abs(cost ? pnl / cost * 100 : 0).toFixed(2)}%</span></td><td><div className="row-actions"><button className="icon-button row-menu" title="Pozíció lezárása" onClick={() => { setCloseTarget(item); setCloseForm({ date: new Date().toISOString().slice(0, 10), price: String(item.currentPrice) }); setModal("close"); }}>✓</button><button className="icon-button row-menu delete-action" title="Befektetés törlése" onClick={() => setHoldings((items) => items.filter((holding) => holding.id !== item.id))}><Icon name="close" size={15}/></button></div></td></tr>;
+              return <tr key={item.id}><td><div className="asset-cell"><span className={`ticker-icon ${item.kind === "Állampapír" ? "ticker-bond" : item.kind === "Crypto" ? "ticker-crypto" : "ticker-stock"}`}>{item.kind === "Állampapír" ? "₣" : item.kind === "Crypto" ? "₿" : item.ticker.slice(0, 1)}</span><span><strong>{item.name}</strong><small>{item.ticker} <i>·</i> {item.kind}</small></span></div></td><td><span className="profile-tag">{item.profile}</span></td><td className="date-cell">{dateLabel(item.boughtAt)}</td><td className="align-right numeric">{new Intl.NumberFormat("hu-HU", { maximumFractionDigits: 4 }).format(item.quantity)} <span className="unit">{item.kind === "Állampapír" ? "Ft névérték" : item.kind === "Crypto" ? "db" : "db"}</span></td><td className="align-right numeric">{money(item.buyPrice, currency)}{item.kind === "Állampapír" ? " / 1 Ft" : ""}</td><td className="align-right numeric">{money(item.quantity * item.currentPrice * (isBond ? 1 : 1), isBond ? "HUF" : "USD")}</td><td className="align-right"><span className={`pnl-badge ${pnl >= 0 ? "pnl-up" : "pnl-down"}`}>{pnl >= 0 ? "+" : "−"}{Math.abs(cost ? pnl / cost * 100 : 0).toFixed(2)}%</span></td><td><div className="row-actions"><button className="icon-button row-menu" title="Pozíció lezárása" onClick={() => { setCloseTarget(item); setCloseForm({ date: new Date().toISOString().slice(0, 10), price: String(item.currentPrice) }); setModal("close"); }}>✓</button><button className="icon-button row-menu delete-action" title="Befektetés törlése" onClick={() => { setDeleteTarget(item); setModal("delete"); }}><Icon name="close" size={15}/></button></div></td></tr>;
             })}</tbody></table>{visible.length === 0 && <div className="empty-state">Itt még nincs aktív befektetés. <button onClick={() => setModal("investment")}>Adj hozzá egyet</button></div>}</div><div className="table-footer"><span>{visible.length} befektet\u00e9s megjelen\u00edtve</span><span>{feedStatus === "connected" ? "R\u00e9szv\u00e9ny/crypto: Finnhub \u00e9l\u0151 adatok" : feedStatus === "missing-key" ? "A Finnhub kulcs be\u00e1ll\u00edt\u00e1sa ut\u00e1n friss\u00fclnek az \u00e1rak" : "R\u00e9szv\u00e9ny/crypto: v\u00e1rakoz\u00e1s Finnhub adatokra"} <i>\u00b7</i> Az \u00e1llampap\u00edr-\u00e9rt\u00e9k k\u00e9zi adat</span></div></div></section>
           <footer className="page-footer"><span>folio<span className="brand-period">.</span> <i>Portfólió áttekintés, egyszerűen.</i></span><span>Az adatok ezen az eszközön tárolódnak.</span></footer>
         </div>
       </section>
 
-      {modal && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-heading"><div><div className="eyebrow">PORTFÓLIÓ KEZELÉSE</div><h2 id="modal-title">{modal === "profile" ? "Új profil létrehozása" : modal === "close" ? "Pozíció lezárása" : "Befektetés hozzáadása"}</h2></div><button className="icon-button" onClick={() => setModal(null)} aria-label="Bezárás"><Icon name="close"/></button></div>{modal === "profile" ? <form onSubmit={(event) => { event.preventDefault(); const trimmed = newProfile.trim(); if (trimmed && !profiles.includes(trimmed)) { setProfiles((items) => [...items, trimmed]); setProfile(trimmed); } setNewProfile(""); setModal(null); }}><label className="form-label">Profil neve<input autoFocus required maxLength={32} placeholder="esim. Nyugdíj-megtakarítás" value={newProfile} onChange={(event) => setNewProfile(event.target.value)}/></label><div className="modal-actions"><button className="outline-button" type="button" onClick={() => setModal(null)}>Mégse</button><button className="primary-button" type="submit"><Icon name="plus" size={16}/> Profil létrehozása</button></div></form> : modal === "close" && closeTarget ? <form onSubmit={(event) => { event.preventDefault(); setHoldings((items) => items.map((holding) => holding.id === closeTarget.id ? { ...holding, status: "closed", closedAt: closeForm.date, closedPrice: Number(closeForm.price) } : holding)); setModal(null); setCloseTarget(null); }}><p className="close-summary">{closeTarget.name} <span>{closeTarget.ticker} · {closeTarget.profile}</span></p><div className="form-grid"><label className="form-label">Lezárás dátuma<input required type="date" value={closeForm.date} onChange={(event) => setCloseForm({ ...closeForm, date: event.target.value })}/></label><label className="form-label">Eladási ár / egység<input required min="0" step="any" type="number" value={closeForm.price} onChange={(event) => setCloseForm({ ...closeForm, price: event.target.value })}/></label></div><p className="form-note">A pozíció kikerül az aktív összesítőből. A lezárási adatok mentve maradnak az eszközödön.</p><div className="modal-actions"><button className="outline-button" type="button" onClick={() => setModal(null)}>Mégse</button><button className="primary-button" type="submit">Pozíció lezárása</button></div></form> : <form onSubmit={addHolding}>
+      {modal && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-heading"><div><div className="eyebrow">PORTFÓLIÓ KEZELÉSE</div><h2 id="modal-title">{modal === "profile" ? "Új profil létrehozása" : modal === "close" ? "Pozíció lezárása" : modal === "delete" ? "Befektetés törlése" : "Befektetés hozzáadása"}</h2></div><button className="icon-button" onClick={() => setModal(null)} aria-label="Bezárás"><Icon name="close"/></button></div>{modal === "profile" ? <form onSubmit={(event) => { event.preventDefault(); const trimmed = newProfile.trim(); if (trimmed && !profiles.includes(trimmed)) { setProfiles((items) => [...items, trimmed]); setProfile(trimmed); } setNewProfile(""); setModal(null); }}><label className="form-label">Profil neve<input autoFocus required maxLength={32} placeholder="esim. Nyugdíj-megtakarítás" value={newProfile} onChange={(event) => setNewProfile(event.target.value)}/></label><div className="modal-actions"><button className="outline-button" type="button" onClick={() => setModal(null)}>Mégse</button><button className="primary-button" type="submit"><Icon name="plus" size={16}/> Profil létrehozása</button></div></form> : modal === "close" && closeTarget ? <form onSubmit={(event) => { event.preventDefault(); setHoldings((items) => items.map((holding) => holding.id === closeTarget.id ? { ...holding, status: "closed", closedAt: closeForm.date, closedPrice: Number(closeForm.price) } : holding)); setModal(null); setCloseTarget(null); }}><p className="close-summary">{closeTarget.name} <span>{closeTarget.ticker} · {closeTarget.profile}</span></p><div className="form-grid"><label className="form-label">Lezárás dátuma<input required type="date" value={closeForm.date} onChange={(event) => setCloseForm({ ...closeForm, date: event.target.value })}/></label><label className="form-label">Eladási ár / egység<input required min="0" step="any" type="number" value={closeForm.price} onChange={(event) => setCloseForm({ ...closeForm, price: event.target.value })}/></label></div><p className="form-note">A pozíció kikerül az aktív összesítőből. A lezárási adatok mentve maradnak az eszközödön.</p><div className="modal-actions"><button className="outline-button" type="button" onClick={() => setModal(null)}>Mégse</button><button className="primary-button" type="submit">Pozíció lezárása</button></div></form> : modal === "delete" && deleteTarget ? <div><p className="close-summary">{deleteTarget.name}<span>{deleteTarget.ticker} · {deleteTarget.profile}</span></p><p className="form-note">A törlés eltávolítja ezt a pozíciót a portfóliódból. Ez a művelet nem vonható vissza.</p><div className="modal-actions"><button className="outline-button" type="button" onClick={() => { setModal(null); setDeleteTarget(null); }}>Mégse</button><button className="danger-button" type="button" onClick={() => { setHoldings((items) => items.filter((holding) => holding.id !== deleteTarget.id)); setModal(null); setDeleteTarget(null); }}>Végleges törlés</button></div></div> : <form onSubmit={addHolding}>
   <div className="form-grid">
     <label className="form-label full-span">Profil<select value={form.profile} onChange={(event) => setForm({ ...form, profile: event.target.value })}>{profiles.map((item) => <option key={item}>{item}</option>)}</select></label>
     <label className="form-label full-span">Eszköztípus<select value={form.kind} onChange={(event) => { const kind = event.target.value as AssetKind; setForm({ ...form, kind, name: "", ticker: "", marketSymbol: "", currentPrice: "" }); setAssetQuery(""); setSelectedAsset(null); setAssetSearchError(""); }}><option>Állampapír</option><option>Részvény</option><option>Crypto</option></select></label>
