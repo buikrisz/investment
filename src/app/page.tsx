@@ -299,46 +299,69 @@ export default function Home() {
       return;
     }
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(`${protocol}//${window.location.host}/api/market/ws`);
-    marketSocket.current = socket;
-    setFeedStatus("connecting");
-    socket.onopen = () => socket.send(JSON.stringify({ type: "subscribe", symbols: watchSymbolsKey.split(",") }));
-    socket.onmessage = (event) => {
-      try {
-        const message = JSON.parse(String(event.data)) as { type?: string; status?: string; data?: Array<{ s?: string; p?: number }> };
-        if (message.type === "connection") {
-          if (message.status === "missing-key") setFeedStatus("missing-key");
-          else if (message.status === "connected") setFeedStatus("connected");
-          else if (message.status === "error") setFeedStatus("error");
-          else setFeedStatus("connecting");
-        }
-        if (message.type === "trade" && Array.isArray(message.data)) {
-          setLastRefreshed(Date.now());
-          const fxTrade = message.data.find((entry) => entry.s?.toUpperCase() === "OANDA:USD_HUF");
-          if (typeof fxTrade?.p === "number" && fxTrade.p > 0) setUsdHufRate(fxTrade.p);
-          const eurTrade = message.data.find((entry) => entry.s?.toUpperCase() === "OANDA:EUR_HUF");
-          if (typeof eurTrade?.p === "number" && eurTrade.p > 0) setEurHufRate(eurTrade.p);
-          const selectedTrade = selectedAsset && message.data.find((entry) => entry.s?.toUpperCase() === selectedAsset.symbol.toUpperCase());
-          if (selectedTrade && typeof selectedTrade.p === "number" && selectedTrade.p > 0) {
-            setForm((value) => value.marketSymbol === selectedAsset?.symbol ? { ...value, currentPrice: String(selectedTrade.p) } : value);
+    let disposed = false;
+    let reconnectTimer: number | undefined;
+    let retryDelay = 1000;
+    let socket: WebSocket | null = null;
+    const connect = () => {
+      if (disposed) return;
+      const current = new WebSocket(`${protocol}//${window.location.host}/api/market/ws`);
+      socket = current;
+      marketSocket.current = current;
+      setFeedStatus("connecting");
+      current.onopen = () => {
+        retryDelay = 1000;
+        current.send(JSON.stringify({ type: "subscribe", symbols: watchSymbolsKey.split(",") }));
+      };
+      current.onmessage = (event) => {
+        try {
+          const message = JSON.parse(String(event.data)) as { type?: string; status?: string; data?: Array<{ s?: string; p?: number }> };
+          if (message.type === "connection") {
+            if (message.status === "missing-key") setFeedStatus("missing-key");
+            else if (message.status === "connected") setFeedStatus("connected");
+            else if (message.status === "error") setFeedStatus("error");
+            else setFeedStatus("connecting");
           }
-          setLivePrices((prices) => {
-            let changed = false;
-            const next = { ...prices };
-            for (const trade of message.data ?? []) {
-              const symbol = trade.s?.toUpperCase();
-              if (!symbol || typeof trade.p !== "number" || trade.p <= 0 || next[symbol] === trade.p) continue;
-              next[symbol] = trade.p;
-              changed = true;
+          if (message.type === "trade" && Array.isArray(message.data)) {
+            setLastRefreshed(Date.now());
+            const fxTrade = message.data.find((entry) => entry.s?.toUpperCase() === "OANDA:USD_HUF");
+            if (typeof fxTrade?.p === "number" && fxTrade.p > 0) setUsdHufRate(fxTrade.p);
+            const eurTrade = message.data.find((entry) => entry.s?.toUpperCase() === "OANDA:EUR_HUF");
+            if (typeof eurTrade?.p === "number" && eurTrade.p > 0) setEurHufRate(eurTrade.p);
+            const selectedTrade = selectedAsset && message.data.find((entry) => entry.s?.toUpperCase() === selectedAsset.symbol.toUpperCase());
+            if (selectedTrade && typeof selectedTrade.p === "number" && selectedTrade.p > 0) {
+              setForm((value) => value.marketSymbol === selectedAsset?.symbol ? { ...value, currentPrice: String(selectedTrade.p) } : value);
             }
-            return changed ? next : prices;
-          });
-        }
-      } catch { setFeedStatus("error"); }
+            setLivePrices((prices) => {
+              let changed = false;
+              const next = { ...prices };
+              for (const trade of message.data ?? []) {
+                const symbol = trade.s?.toUpperCase();
+                if (!symbol || typeof trade.p !== "number" || trade.p <= 0 || next[symbol] === trade.p) continue;
+                next[symbol] = trade.p;
+                changed = true;
+              }
+              return changed ? next : prices;
+            });
+          }
+        } catch { setFeedStatus("error"); }
+      };
+      current.onerror = () => setFeedStatus("error");
+      current.onclose = () => {
+        if (marketSocket.current === current) marketSocket.current = null;
+        if (disposed) return;
+        setFeedStatus("reconnecting");
+        reconnectTimer = window.setTimeout(connect, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 30000);
+      };
     };
-    socket.onerror = () => setFeedStatus("error");
-    socket.onclose = () => setFeedStatus("reconnecting");
-    return () => { if (marketSocket.current === socket) marketSocket.current = null; socket.close(); };
+    connect();
+    return () => {
+      disposed = true;
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+      if (marketSocket.current === socket) marketSocket.current = null;
+      socket?.close();
+    };
   }, [ready, selectedAsset, watchSymbolsKey]);
 
   const visible = useMemo(() => holdings.filter((item) => item.status === "active" && (profile === "Mindegyik profil" || item.profile === profile) && (overviewKind === "Minden eszköz" || item.kind === overviewKind)), [holdings, profile, overviewKind]);

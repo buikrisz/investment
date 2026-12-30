@@ -8,12 +8,14 @@ const port = Number.parseInt(process.env.PORT || "3000", 10);
 const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
 const clients = new Map();
+const upgradedSockets = new Set();
 const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
 
 let upstream;
 let upstreamSymbols = new Set();
 let reconnectTimer;
 let upstreamAuthFailed = false;
+let shuttingDown = false;
 
 function sendStatus(client, status, message) {
   if (client.readyState === WebSocket.OPEN) {
@@ -87,7 +89,7 @@ function connectUpstream() {
     upstream = undefined;
     upstreamSymbols = new Set();
     for (const client of clients.keys()) sendStatus(client, "reconnecting");
-    if (!upstreamAuthFailed && clients.size > 0 && desiredSymbols().size > 0) {
+    if (!shuttingDown && !upstreamAuthFailed && clients.size > 0 && desiredSymbols().size > 0) {
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(connectUpstream, 3000);
       reconnectTimer.unref?.();
@@ -97,6 +99,8 @@ function connectUpstream() {
 
 const server = createServer((request, response) => handle(request, response));
 server.on("upgrade", (request, socket, head) => {
+  upgradedSockets.add(socket);
+  socket.once("close", () => upgradedSockets.delete(socket));
   const pathname = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`).pathname;
   if (pathname !== "/api/market/ws") {
     app.getUpgradeHandler()(request, socket, head).catch((error) => {
@@ -155,11 +159,37 @@ server.listen(port, hostname, () => {
   console.log(`> Finnhub market data ${process.env.FINNHUB_API_KEY ? "configured" : "not configured"}`);
 });
 
-function shutdown() {
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   clearTimeout(reconnectTimer);
-  upstream?.close();
-  for (const client of clients.keys()) client.close();
-  server.close(() => process.exit(0));
+  for (const client of clients.keys()) client.terminate();
+  clients.clear();
+  upstream?.close(1000, "Server shutdown");
+  const shutdownTimeout = setTimeout(() => {
+    server.closeAllConnections();
+    for (const socket of upgradedSockets) socket.destroy();
+    process.exit(0);
+  }, 5000);
+  shutdownTimeout.unref();
+  try {
+    const serverClosed = new Promise((resolve) => {
+      if (!server.listening) return resolve();
+      server.close(() => resolve());
+    });
+    server.closeAllConnections();
+    for (const socket of upgradedSockets) socket.destroy();
+    await serverClosed;
+    await app.close();
+    clearTimeout(shutdownTimeout);
+    process.exit(0);
+  } catch (error) {
+    console.error("Server shutdown failed:", error);
+    clearTimeout(shutdownTimeout);
+    server.closeAllConnections();
+    for (const socket of upgradedSockets) socket.destroy();
+    process.exit(1);
+  }
 }
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+process.once("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);
