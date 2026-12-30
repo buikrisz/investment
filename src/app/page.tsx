@@ -37,9 +37,11 @@ type AssetSummary = {
   key: string;
   name: string;
   ticker: string;
+  marketSymbol?: string;
   kind: AssetKind;
   quantity: number;
   currentValue: number;
+  costBasis: number;
   currentPrice: number;
   profiles: string[];
   currency: "HUF" | "EUR" | "USD";
@@ -88,7 +90,6 @@ export default function Home() {
   const [holdings, setHoldings] = useState(initialHoldings);
   const [livePrices, setLivePrices] = useState<Record<string, number>>({});
   const [profile, setProfile] = useState("Mindegyik profil");
-  const [aggregateProfile, setAggregateProfile] = useState("Mindegyik profil");
   const [overviewKind, setOverviewKind] = useState<AssetKind | "Minden eszköz">("Minden eszköz");
   const [tab, setTab] = useState<"Összes" | AssetKind>("Összes");
   const [modal, setModal] = useState<"investment" | "profile" | "close" | "delete" | null>(null);
@@ -344,19 +345,20 @@ export default function Home() {
   const assetSummaries = useMemo(() => {
     const groups = new Map<string, AssetSummary>();
     for (const item of holdings) {
-      if (item.status !== "active" || (aggregateProfile !== "Mindegyik profil" && item.profile !== aggregateProfile) || (overviewKind !== "Minden eszköz" && item.kind !== overviewKind)) continue;
+      if (item.status !== "active" || (profile !== "Mindegyik profil" && item.profile !== profile) || (overviewKind !== "Minden eszköz" && item.kind !== overviewKind)) continue;
       const key = holdingAssetKey(item);
       const current = groups.get(key);
       if (current) {
         current.quantity += item.quantity;
         current.currentValue += item.quantity * currentPriceOf(item);
+        current.costBasis += item.quantity * item.buyPrice;
         if (!current.profiles.includes(item.profile)) current.profiles.push(item.profile);
       } else {
-        groups.set(key, { key, name: item.name, ticker: item.ticker, kind: item.kind, quantity: item.quantity, currentValue: item.quantity * currentPriceOf(item), currentPrice: currentPriceOf(item), profiles: [item.profile], currency: item.kind === "Állampapír" ? item.bondCurrency ?? "HUF" : item.kind === "Egyéb" ? "HUF" : "USD" });
+        groups.set(key, { key, name: item.name, ticker: item.ticker, marketSymbol: item.kind === "Állampapír" ? undefined : marketSymbol(item), kind: item.kind, quantity: item.quantity, currentValue: item.quantity * currentPriceOf(item), costBasis: item.quantity * item.buyPrice, currentPrice: currentPriceOf(item), profiles: [item.profile], currency: item.kind === "Állampapír" ? item.bondCurrency ?? "HUF" : item.kind === "Egyéb" ? "HUF" : "USD" });
       }
     }
     return [...groups.values()].map((item) => ({ ...item, currentPrice: item.quantity ? item.currentValue / item.quantity : 0 })).sort((a, b) => a.name.localeCompare(b.name, "hu"));
-  }, [holdings, aggregateProfile, overviewKind, currentPriceOf]);
+  }, [holdings, profile, overviewKind, currentPriceOf]);
   const saleLots = saleTarget ? holdings.filter((item) => item.status === "active" && holdingAssetKey(item) === saleTarget.key && (saleProfile === "Mindegyik profil" || item.profile === saleProfile)).sort((a, b) => a.boughtAt.localeCompare(b.boughtAt) || a.id.localeCompare(b.id)) : [];
   const availableToSell = saleLots.reduce((sum, item) => sum + item.quantity, 0);
   const tableVisible = visible.filter((item) => tab === "Összes" || item.kind === tab);
@@ -503,7 +505,7 @@ export default function Home() {
             <section className="currency-value-panel"><div className="insight-heading"><div><h2>Tényleges devizaérték</h2><p>Átváltás nélküli, eredeti jegyzésben</p></div><span className="insight-icon"><Icon name="chart" size={17}/></span></div><div className="currency-value-grid"><article><span>Állampapír · HUF</span><strong>{money(hufBondValue, "HUF")}</strong><small>Névérték és árfolyam alapján</small></article><article><span>Állampapír · EUR</span><strong>{money(eurBondValue, "EUR")}</strong><small>EMÁP és más eurós sorozat</small></article><article><span>Részvény · USD</span><strong>{money(stockValueUsd, "USD")}</strong><small>{stockItems.length} aktív pozíció</small></article><article><span>Crypto · USD/USDT</span><strong>{compactUsd(cryptoValueUsd)}</strong><small>{cryptoItems.length} aktív pozíció</small></article><article><span>Egyéb · HUF</span><strong>{money(otherValue, "HUF")}</strong><small>{otherItems.length} rögzített összeg</small></article></div><p className="currency-value-note">A HUF-os diagram USD/HUF és EUR/HUF árfolyammal vált. A fenti értékek megőrzik az eszközök eredeti devizáját.</p></section>
           </div>
 
-            {assetSummaries.length > 0 && <section className="aggregate-section"><div className="section-heading"><div><h2>Portfólió-összesítő</h2><p>Azonos részvények, kriptók és állampapírok összevont mennyisége</p></div><div className="aggregate-header-tools"><StyledSelect className="aggregate-profile-picker" ariaLabel="Portfólió-összesítő profil szűrője" value={aggregateProfile} options={[{ value: "Mindegyik profil", label: "Mindegyik profil" }, ...profiles.map((item) => ({ value: item, label: item }))]} onChange={setAggregateProfile}/><span className="profiles-count">{assetSummaries.length} eszköz</span></div></div><div className="aggregate-table-wrap"><table><thead><tr><th>ESZKÖZ</th><th>PROFILOK</th><th className="align-right">BIRTOKOLT MENNYISÉG</th><th className="align-right">JELENLEGI ÉRTÉK</th><th/></tr></thead><tbody>{assetSummaries.map((asset) => { const currency = asset.currency; return <tr key={asset.key}><td><div className="asset-cell"><AssetTypeIcon kind={asset.kind}/><span><strong>{asset.name}</strong><small>{asset.ticker} · {asset.kind}</small></span></div></td><td><span className="aggregate-profiles" title={asset.profiles.join(", ")}>{asset.profiles.join(", ")}</span></td><td className="align-right numeric">{new Intl.NumberFormat("hu-HU", { maximumFractionDigits: 8 }).format(asset.quantity)} <span className="unit">{asset.kind === "Állampapír" ? `${asset.currency} névérték` : "db"}</span></td><td className="align-right numeric">{money(asset.currentValue, currency)}</td><td className="align-right"><button className="sell-button" onClick={() => { setSaleTarget(asset); setSaleProfile(aggregateProfile); setSaleForm({ date: new Date().toISOString().slice(0, 10), quantity: "", price: String(asset.currentPrice) }); }}>Eladás</button></td></tr>; })}</tbody></table></div></section>}
+            {assetSummaries.length > 0 && <section className="aggregate-section"><div className="section-heading"><div><h2>Portfólió-összesítő</h2><p>Összevont mennyiség a felső profil- és eszköztípus-szűrő alapján</p></div><div className="aggregate-header-tools"><span className="profiles-count">{assetSummaries.length} eszköz</span></div></div><div className="market-quotes-section"><div className="market-quotes-heading"><div><h3>Aktuális árfolyamok</h3><p>A kiválasztott profil és eszköztípus alapján · Finnhub</p></div><span className={`market-status ${feedStatus}`}><i/>{feedStatus === "connected" ? "Élő árfolyam" : feedStatus === "missing-key" ? "API-kulcs szükséges" : feedStatus === "error" ? "Adatkapcsolati hiba" : "Kapcsolódás…"}</span></div>{assetSummaries.filter((asset) => asset.kind === "Részvény" || asset.kind === "Crypto").length > 0 ? <div className="market-quotes-grid">{assetSummaries.filter((asset) => asset.kind === "Részvény" || asset.kind === "Crypto").map((asset) => <article className="market-quote-card" key={asset.key}><div className="market-quote-asset"><AssetTypeIcon kind={asset.kind}/><span><strong>{asset.name}</strong><small>{asset.ticker} · {asset.kind}</small></span></div><div className="market-quote-price"><strong>{money(livePrices[asset.marketSymbol ?? ""] ?? asset.currentPrice, "USD")}</strong><small>{asset.kind === "Crypto" ? "USD / USDT egységár" : "USD egységár"}</small><small>{new Intl.NumberFormat("hu-HU", { maximumFractionDigits: 8 }).format(asset.quantity)} db · érték {money(asset.currentValue, "USD")}</small></div></article>)}</div> : <p className="market-quotes-empty">A kiválasztott szűrőben nincs aktív részvény vagy crypto.</p>}</div><div className="aggregate-table-wrap"><table><thead><tr><th>ESZKÖZ</th><th>PROFILOK</th><th className="align-right">BIRTOKOLT MENNYISÉG</th><th className="align-right">JELENLEGI ÉRTÉK</th><th className="align-right">HOZAM</th><th/></tr></thead><tbody>{assetSummaries.map((asset) => { const currency = asset.currency; const returnValue = asset.currentValue - asset.costBasis; const returnPercent = asset.costBasis > 0 ? returnValue / asset.costBasis * 100 : 0; return <tr key={asset.key}><td><div className="asset-cell"><AssetTypeIcon kind={asset.kind}/><span><strong>{asset.name}</strong><small>{asset.ticker} · {asset.kind}</small></span></div></td><td><span className="aggregate-profiles" title={asset.profiles.join(", ")}>{asset.profiles.join(", ")}</span></td><td className="align-right numeric">{new Intl.NumberFormat("hu-HU", { maximumFractionDigits: 8 }).format(asset.quantity)} <span className="unit">{asset.kind === "Állampapír" ? `${asset.currency} névérték` : "db"}</span></td><td className="align-right numeric">{money(asset.currentValue, currency)}</td><td className="align-right"><span className={returnValue >= 0 ? "pnl-badge pnl-up" : "pnl-badge pnl-down"}>{returnValue >= 0 ? "+" : "−"}{Math.abs(returnPercent).toFixed(2)}%</span><small className="aggregate-return-value">{returnValue >= 0 ? "+" : "−"}{money(Math.abs(returnValue), currency)}</small></td><td className="align-right"><button className="sell-button" onClick={() => { setSaleTarget(asset); setSaleProfile(profile); setSaleForm({ date: new Date().toISOString().slice(0, 10), quantity: "", price: String(asset.currentPrice) }); }}>Eladás</button></td></tr>; })}</tbody></table></div></section>}
 
           <section className="portfolio-section" id="portfolio">
             <div className="section-heading portfolio-heading"><div><h2>Portfólió</h2><p>A befektetéseid áttekintése és kezelése</p></div><a className="outline-button" href="/transactions">Összes tranzakció ?</a></div>
