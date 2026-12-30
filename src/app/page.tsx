@@ -19,6 +19,13 @@ type Holding = {
   taxExempt?: boolean;
   closedAt?: string;
   closedPrice?: number;
+  bondType?: string;
+  bondSeries?: string;
+  bondRate?: number | null;
+  bondRateMin?: number | null;
+  bondRateMax?: number | null;
+  bondRateMode?: "fixed" | "variable" | "stepped" | "discount";
+  bondCurrency?: "HUF" | "EUR";
 };
 
 type AssetSummary = {
@@ -30,10 +37,12 @@ type AssetSummary = {
   currentValue: number;
   currentPrice: number;
   profiles: string[];
+  currency: "HUF" | "EUR" | "USD";
 };
 
 const initialHoldings: Holding[] = [];
 type MarketAsset = { symbol: string; displaySymbol: string; description: string; kind: "Részvény" | "Crypto" };
+type BondProduct = { id: string; type: string; series: string; name: string; maturityDate: string | null; issueDate: string | null; currency: "HUF" | "EUR"; currentPrice: number; rate: number | null; rateMin: number | null; rateMax: number | null; rateMode: "fixed" | "variable" | "stepped" | "discount"; underIssue: boolean; tenor: string | null; updatedAt: string };
 
 const money = (value: number, currency = "HUF") => new Intl.NumberFormat("hu-HU", { style: "currency", currency, maximumFractionDigits: currency === "HUF" ? 0 : 2 }).format(value);
 const compactMoney = (value: number) => new Intl.NumberFormat("hu-HU", { notation: "compact", maximumFractionDigits: 1 }).format(value) + " Ft";
@@ -80,12 +89,16 @@ export default function Home() {
   const [saleTarget, setSaleTarget] = useState<AssetSummary | null>(null);
   const [saleProfile, setSaleProfile] = useState("Mindegyik profil");
   const [saleForm, setSaleForm] = useState({ date: "", quantity: "", price: "" });
+  const [bondProducts, setBondProducts] = useState<BondProduct[]>([]);
+  const [bondCatalogLoading, setBondCatalogLoading] = useState(false);
+  const [bondCatalogError, setBondCatalogError] = useState("");
   const [ready, setReady] = useState(false);
   const [storageStatus, setStorageStatus] = useState<"connecting" | "saved" | "error">("connecting");
   const [newProfile, setNewProfile] = useState("");
   const [todayLabel, setTodayLabel] = useState("");
   const [feedStatus, setFeedStatus] = useState<"connecting" | "connected" | "missing-key" | "error" | "reconnecting" | "idle">("connecting");
   const [usdHufRate, setUsdHufRate] = useState<number | null>(null);
+  const [eurHufRate, setEurHufRate] = useState<number | null>(null);
   const [assetQuery, setAssetQuery] = useState("");
   const [assetResults, setAssetResults] = useState<MarketAsset[]>([]);
   const [selectedAsset, setSelectedAsset] = useState<MarketAsset | null>(null);
@@ -96,7 +109,7 @@ export default function Home() {
   const [lastRefreshed, setLastRefreshed] = useState<number | null>(null);
   const [listPage, setListPage] = useState(1);
   const marketSocket = useRef<WebSocket | null>(null);
-  const [form, setForm] = useState({ profile: "Saját portfólió", kind: "Állampapír" as AssetKind, name: "", ticker: "", marketSymbol: "", boughtAt: "", quantity: "", buyPrice: "", currentPrice: "", maturity: "", taxExempt: true });
+  const [form, setForm] = useState({ profile: "Saját portfólió", kind: "Állampapír" as AssetKind, name: "", ticker: "", marketSymbol: "", boughtAt: "", quantity: "", buyPrice: "", currentPrice: "", maturity: "", taxExempt: true, bondProductId: "", bondType: "", bondSeries: "", bondRate: null as number | null, bondRateMin: null as number | null, bondRateMax: null as number | null, bondRateMode: "fixed" as BondProduct["rateMode"], bondCurrency: "HUF" as "HUF" | "EUR" });
 
   useEffect(() => {
     let cancelled = false;
@@ -146,6 +159,13 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("add") !== "bond") return;
+    setForm((value) => ({ ...value, kind: "Állampapír", taxExempt: true }));
+    setModal("investment");
+    window.history.replaceState({}, "", window.location.pathname);
+  }, []);
+
+  useEffect(() => {
     if (!ready || storageStatus === "error") return;
     const timer = window.setTimeout(() => {
       void fetch("/api/portfolio", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profiles, holdings }) })
@@ -155,12 +175,29 @@ export default function Home() {
     return () => window.clearTimeout(timer);
   }, [profiles, holdings, ready, storageStatus]);
 
+  useEffect(() => {
+    if (modal !== "investment" || form.kind !== "Állampapír" || bondProducts.length || bondCatalogLoading) return;
+    let cancelled = false;
+    setBondCatalogLoading(true);
+    setBondCatalogError("");
+    void fetch("/api/bonds/catalog", { cache: "no-store" }).then(async (response) => {
+      const result = await response.json() as { products?: BondProduct[]; error?: string };
+      if (!response.ok || !result.products) throw new Error(result.error || "Az állampapír-katalógus nem érhető el.");
+      if (!cancelled) setBondProducts(result.products);
+    }).catch((error) => {
+      if (!cancelled) setBondCatalogError(error instanceof Error ? error.message : "Az állampapír-katalógus nem érhető el.");
+    }).finally(() => { if (!cancelled) setBondCatalogLoading(false); });
+    return () => { cancelled = true; };
+  }, [modal, form.kind, bondProducts.length]);
+
+  const selectedBondProduct = useMemo(() => bondProducts.find((item) => item.id === form.bondProductId) ?? null, [bondProducts, form.bondProductId]);
   const watchSymbolsKey = useMemo(() => {
     const assets = holdings.filter((item) => item.status === "active" && item.kind !== "Állampapír").map(marketSymbol);
     if (modal === "investment" && selectedAsset) assets.push(selectedAsset.symbol);
     if (assets.length > 0) assets.push("OANDA:USD_HUF");
+    if (holdings.some((item) => item.status === "active" && item.kind === "Állampapír" && item.bondCurrency === "EUR") || selectedBondProduct?.currency === "EUR") assets.push("OANDA:EUR_HUF");
     return [...new Set(assets.filter(Boolean))].join(",");
-  }, [holdings, modal, selectedAsset]);
+  }, [holdings, modal, selectedAsset, selectedBondProduct]);
   const stockSymbolsKey = useMemo(() => [...new Set(holdings.filter((item) => item.status === "active" && item.kind === "Részvény").map(marketSymbol).filter(Boolean))].join(","), [holdings]);
 
   const refreshStockQuotes = useCallback(async () => {
@@ -260,6 +297,8 @@ export default function Home() {
         if (message.type === "trade" && Array.isArray(message.data)) {
           const fxTrade = message.data.find((entry) => entry.s?.toUpperCase() === "OANDA:USD_HUF");
           if (typeof fxTrade?.p === "number" && fxTrade.p > 0) setUsdHufRate(fxTrade.p);
+          const eurTrade = message.data.find((entry) => entry.s?.toUpperCase() === "OANDA:EUR_HUF");
+          if (typeof eurTrade?.p === "number" && eurTrade.p > 0) setEurHufRate(eurTrade.p);
           const selectedTrade = selectedAsset && message.data.find((entry) => entry.s?.toUpperCase() === selectedAsset.symbol.toUpperCase());
           if (selectedTrade && typeof selectedTrade.p === "number" && selectedTrade.p > 0) {
             setForm((value) => value.marketSymbol === selectedAsset?.symbol ? { ...value, currentPrice: String(selectedTrade.p) } : value);
@@ -295,7 +334,7 @@ export default function Home() {
         current.currentValue += item.quantity * item.currentPrice;
         if (!current.profiles.includes(item.profile)) current.profiles.push(item.profile);
       } else {
-        groups.set(key, { key, name: item.name, ticker: item.ticker, kind: item.kind, quantity: item.quantity, currentValue: item.quantity * item.currentPrice, currentPrice: item.currentPrice, profiles: [item.profile] });
+        groups.set(key, { key, name: item.name, ticker: item.ticker, kind: item.kind, quantity: item.quantity, currentValue: item.quantity * item.currentPrice, currentPrice: item.currentPrice, profiles: [item.profile], currency: item.kind === "Állampapír" ? item.bondCurrency ?? "HUF" : "USD" });
       }
     }
     return [...groups.values()].map((item) => ({ ...item, currentPrice: item.quantity ? item.currentValue / item.quantity : 0 })).sort((a, b) => a.name.localeCompare(b.name, "hu"));
@@ -309,12 +348,13 @@ export default function Home() {
     if (listPage > pageCount) setListPage(pageCount);
   }, [listPage, pageCount]);
   const bonds = visible.filter((item) => item.kind === "Állampapír");
-  const bondValue = bonds.reduce((sum, item) => sum + item.quantity * item.currentPrice, 0);
+  const bondValue = bonds.reduce((sum, item) => sum + item.quantity * item.currentPrice * (item.bondCurrency === "EUR" ? (eurHufRate || 0) : 1), 0);
   const marketItems = visible.filter((item) => item.kind !== "Állampapír");
   const marketValueUsd = marketItems.reduce((sum, item) => sum + item.quantity * item.currentPrice, 0);
-  const conversionReady = marketItems.length === 0 || usdHufRate !== null;
+  const needsEurConversion = bonds.some((item) => item.bondCurrency === "EUR");
+  const conversionReady = (marketItems.length === 0 || usdHufRate !== null) && (!needsEurConversion || eurHufRate !== null);
   const marketValueHuf = marketValueUsd * (usdHufRate || 0);
-  const totalInvested = bonds.reduce((sum, item) => sum + item.quantity * item.buyPrice, 0) + marketItems.reduce((sum, item) => sum + item.quantity * item.buyPrice * (usdHufRate || 0), 0);
+  const totalInvested = bonds.reduce((sum, item) => sum + item.quantity * item.buyPrice * (item.bondCurrency === "EUR" ? (eurHufRate || 0) : 1), 0) + marketItems.reduce((sum, item) => sum + item.quantity * item.buyPrice * (usdHufRate || 0), 0);
   const currentValue = bondValue + marketValueHuf;
   const gain = currentValue - totalInvested;
 
@@ -324,11 +364,11 @@ export default function Home() {
     const bought = Number(form.buyPrice);
     const current = Number(form.currentPrice || form.buyPrice);
     if (!form.name.trim() || !amount || !bought) return;
-    setHoldings((items) => [{ id: crypto.randomUUID(), profile: form.profile, name: form.name.trim(), ticker: form.ticker.trim().toUpperCase() || form.name.trim().slice(0, 5).toUpperCase(), ...(form.marketSymbol ? { marketSymbol: form.marketSymbol } : {}), kind: form.kind, boughtAt: form.boughtAt, quantity: amount, buyPrice: bought, currentPrice: current, taxExempt: form.taxExempt, ...(form.kind === "Állampapír" && form.maturity ? { maturity: form.maturity } : {}), status: "active" }, ...items]);
+    setHoldings((items) => [{ id: crypto.randomUUID(), profile: form.profile, name: form.name.trim(), ticker: form.ticker.trim().toUpperCase() || form.name.trim().slice(0, 5).toUpperCase(), ...(form.marketSymbol ? { marketSymbol: form.marketSymbol } : {}), kind: form.kind, boughtAt: form.boughtAt, quantity: amount, buyPrice: bought, currentPrice: current, taxExempt: form.taxExempt, ...(form.kind === "Állampapír" ? { bondType: form.bondType, bondSeries: form.bondSeries, bondRate: form.bondRate, bondRateMin: form.bondRateMin, bondRateMax: form.bondRateMax, bondRateMode: form.bondRateMode, bondCurrency: form.bondCurrency } : {}), ...(form.kind === "Állampapír" && form.maturity ? { maturity: form.maturity } : {}), status: "active" }, ...items]);
     setModal(null);
     setSelectedAsset(null);
     setAssetQuery("");
-    setForm({ profile: form.profile, kind: form.kind, name: "", ticker: "", marketSymbol: "", boughtAt: new Date().toISOString().slice(0, 10), quantity: "", buyPrice: "", currentPrice: "", maturity: "", taxExempt: form.taxExempt });
+    setForm({ profile: form.profile, kind: form.kind, name: "", ticker: "", marketSymbol: "", boughtAt: new Date().toISOString().slice(0, 10), quantity: "", buyPrice: "", currentPrice: "", maturity: "", taxExempt: form.taxExempt, bondProductId: "", bondType: "", bondSeries: "", bondRate: null, bondRateMin: null, bondRateMax: null, bondRateMode: "fixed", bondCurrency: "HUF" });
   }
 
   function executeSale(event: React.FormEvent<HTMLFormElement>) {
@@ -368,6 +408,10 @@ export default function Home() {
     setForm((value) => ({ ...value, name: asset.description, ticker: asset.displaySymbol, marketSymbol: asset.symbol, currentPrice: "" }));
   }
 
+  function chooseBondProduct(product: BondProduct) {
+    setForm((value) => ({ ...value, name: product.type, ticker: product.series, bondProductId: product.id, bondType: product.type, bondSeries: product.series, bondRate: product.rate, bondRateMin: product.rateMin, bondRateMax: product.rateMax, bondRateMode: product.rateMode, bondCurrency: product.currency, maturity: product.maturityDate ?? "", buyPrice: String(product.currentPrice), currentPrice: String(product.currentPrice) }));
+  }
+
   async function forceRefresh() {
     setRefreshError("");
     const request = refreshStockQuotes();
@@ -384,6 +428,7 @@ export default function Home() {
         <nav className="nav-list" aria-label="Fő navigáció">
           <a className="nav-item active" href="/"><Icon name="grid"/><span>Áttekintés</span></a>
           <a className="nav-item" href="/transactions"><Icon name="chart"/><span>Tranzakciók</span></a>
+          <a className="nav-item" href="/bonds"><Icon name="wallet"/><span>Állampapírok</span></a>
           <a className="nav-item" href="/profiles"><span className="profile-nav-icon">P</span><span>Profilok</span></a>
         </nav>
         <div className="sidebar-bottom">
@@ -405,9 +450,9 @@ export default function Home() {
             <article className="summary-card"><div className="card-top"><span>Nem realizált eredmény</span><span className="card-icon green"><Icon name="chart" size={18}/></span></div><div className={`metric-value ${gain >= 0 ? "green-text" : "red-text"}`}>{conversionReady ? `${gain >= 0 ? "+" : "−"}${compactMoney(Math.abs(gain))}` : "—"}</div><div className="metric-foot"><span className={gain >= 0 ? "positive-text" : "negative-text"}>{gain >= 0 ? "▲" : "▼"} {conversionReady && totalInvested ? `${Math.abs(gain / totalInvested * 100).toFixed(2)}%` : "—"}</span><span> összesített változás</span></div></article>
           </section>
 
-            {assetSummaries.length > 0 && <section className="aggregate-section"><div className="section-heading"><div><h2>Portfólió-összesítő</h2><p>Azonos részvények, kriptók és állampapírok összevont mennyisége</p></div><span className="profiles-count">{assetSummaries.length} eszköz</span></div><div className="aggregate-table-wrap"><table><thead><tr><th>ESZKÖZ</th><th>PROFILOK</th><th className="align-right">BIRTOKOLT MENNYISÉG</th><th className="align-right">JELENLEGI ÉRTÉK</th><th/></tr></thead><tbody>{assetSummaries.map((asset) => { const currency = asset.kind === "Állampapír" ? "HUF" : "USD"; return <tr key={asset.key}><td><div className="asset-cell"><span className="ticker-icon ticker-stock">{asset.ticker.slice(0, 1)}</span><span><strong>{asset.name}</strong><small>{asset.ticker} · {asset.kind}</small></span></div></td><td><span className="aggregate-profiles" title={asset.profiles.join(", ")}>{asset.profiles.join(", ")}</span></td><td className="align-right numeric">{new Intl.NumberFormat("hu-HU", { maximumFractionDigits: 8 }).format(asset.quantity)} <span className="unit">{asset.kind === "Állampapír" ? "Ft névérték" : "db"}</span></td><td className="align-right numeric">{money(asset.currentValue, currency)}</td><td className="align-right"><button className="sell-button" onClick={() => { setSaleTarget(asset); setSaleProfile("Mindegyik profil"); setSaleForm({ date: new Date().toISOString().slice(0, 10), quantity: "", price: String(asset.currentPrice) }); }}>Eladás</button></td></tr>; })}</tbody></table></div></section>}
+            {assetSummaries.length > 0 && <section className="aggregate-section"><div className="section-heading"><div><h2>Portfólió-összesítő</h2><p>Azonos részvények, kriptók és állampapírok összevont mennyisége</p></div><span className="profiles-count">{assetSummaries.length} eszköz</span></div><div className="aggregate-table-wrap"><table><thead><tr><th>ESZKÖZ</th><th>PROFILOK</th><th className="align-right">BIRTOKOLT MENNYISÉG</th><th className="align-right">JELENLEGI ÉRTÉK</th><th/></tr></thead><tbody>{assetSummaries.map((asset) => { const currency = asset.currency; return <tr key={asset.key}><td><div className="asset-cell"><span className="ticker-icon ticker-stock">{asset.ticker.slice(0, 1)}</span><span><strong>{asset.name}</strong><small>{asset.ticker} · {asset.kind}</small></span></div></td><td><span className="aggregate-profiles" title={asset.profiles.join(", ")}>{asset.profiles.join(", ")}</span></td><td className="align-right numeric">{new Intl.NumberFormat("hu-HU", { maximumFractionDigits: 8 }).format(asset.quantity)} <span className="unit">{asset.kind === "Állampapír" ? `${asset.currency} névérték` : "db"}</span></td><td className="align-right numeric">{money(asset.currentValue, currency)}</td><td className="align-right"><button className="sell-button" onClick={() => { setSaleTarget(asset); setSaleProfile("Mindegyik profil"); setSaleForm({ date: new Date().toISOString().slice(0, 10), quantity: "", price: String(asset.currentPrice) }); }}>Eladás</button></td></tr>; })}</tbody></table></div></section>}
 
-            <section className="asset-overview"><div className="section-heading"><div><h2>Eszközosztályok</h2><p>Az aktív befektetéseid megoszlása</p></div><button className="subtle-button" onClick={() => setTab("Összes")}>Részletek <span>→</span></button></div><div className="asset-grid"><article className="asset-card bond-card"><div className="asset-card-head"><div className="asset-symbol bond-symbol">₣</div><span className="asset-type">MAGYAR ÁLLAMPAPÍR</span><span className="asset-menu"><Icon name="dots" size={18}/></span></div><div className="asset-amount">{compactMoney(bondValue)}</div><div className="asset-bottom"><div><span className="asset-caption">Lejárati hozamadat</span><strong>{bonds.length ? "Nincs megadva" : "—"}</strong></div><div className="asset-count"><span>{bonds.length.toString().padStart(2, "0")}</span><small>pozíció</small></div></div><div className="asset-progress"><span style={{ width: `${currentValue ? Math.min(100, bondValue / currentValue * 100) : 0}%` }}/></div></article><article className="asset-card market-card"><div className="asset-card-head"><div className="asset-symbol market-symbol">↗</div><span className="asset-type">RÉSZVÉNY &amp; CRYPTO</span><span className="asset-menu"><Icon name="dots" size={18}/></span></div><div className="asset-amount">{compactUsd(marketValueUsd)}</div><div className="asset-bottom"><div><span className="asset-caption">USD-alapú piaci érték</span><strong>{marketItems.length} aktív pozíció</strong></div><div className="asset-count"><span>{marketItems.length.toString().padStart(2, "0")}</span><small>pozíció</small></div></div><div className="asset-progress market-progress"><span style={{ width: `${currentValue ? Math.min(100, marketValueHuf / currentValue * 100) : 0}%` }}/></div></article></div></section>
+            <section className="asset-overview"><div className="section-heading"><div><h2>Eszközosztályok</h2><p>Az aktív befektetéseid megoszlása</p></div><button className="subtle-button" onClick={() => setTab("Összes")}>Részletek <span>→</span></button></div><div className="asset-grid"><a className="asset-card bond-card asset-card-link" href="/bonds"><div className="asset-card-head"><div className="asset-symbol bond-symbol">₣</div><span className="asset-type">MAGYAR ÁLLAMPAPÍR</span><span className="asset-menu">Tervek →</span></div><div className="asset-amount">{compactMoney(bondValue)}</div><div className="asset-bottom"><div><span className="asset-caption">Lejárati kamatterv</span><strong>{bonds.length ? "Megnyitás →" : "Sorozatok böngészése"}</strong></div><div className="asset-count"><span>{bonds.length.toString().padStart(2, "0")}</span><small>pozíció</small></div></div><div className="asset-progress"><span style={{ width: `${currentValue ? Math.min(100, bondValue / currentValue * 100) : 0}%` }}/></div></a><article className="asset-card market-card"><div className="asset-card-head"><div className="asset-symbol market-symbol">↗</div><span className="asset-type">RÉSZVÉNY &amp; CRYPTO</span><span className="asset-menu"><Icon name="dots" size={18}/></span></div><div className="asset-amount">{compactUsd(marketValueUsd)}</div><div className="asset-bottom"><div><span className="asset-caption">USD-alapú piaci érték</span><strong>{marketItems.length} aktív pozíció</strong></div><div className="asset-count"><span>{marketItems.length.toString().padStart(2, "0")}</span><small>pozíció</small></div></div><div className="asset-progress market-progress"><span style={{ width: `${currentValue ? Math.min(100, marketValueHuf / currentValue * 100) : 0}%` }}/></div></article></div></section>
 
           <section className="portfolio-section" id="portfolio">
             <div className="section-heading portfolio-heading"><div><h2>Portfólió</h2><p>A befektetéseid áttekintése és kezelése</p></div><a className="outline-button" href="/transactions">Összes tranzakció ?</a></div>
@@ -417,7 +462,7 @@ export default function Home() {
                 const isBond = item.kind === "Állampapír";
                 const pnl = (item.currentPrice - item.buyPrice) * item.quantity;
                 const cost = item.buyPrice * item.quantity;
-                const currency = isBond ? "HUF" : "USD";
+                const currency = isBond ? item.bondCurrency ?? "HUF" : "USD";
                 const iconClass = isBond ? "ticker-icon ticker-bond" : item.kind === "Crypto" ? "ticker-icon ticker-crypto" : "ticker-icon ticker-stock";
                 return <tr key={item.id}><td><div className="asset-cell"><span className={iconClass}>{isBond ? "Á" : item.kind === "Crypto" ? "₿" : item.ticker.slice(0, 1)}</span><span><strong>{item.name}</strong><small>{item.ticker} · {item.kind}</small></span></div></td><td><span className="profile-tag">{item.profile}</span></td><td className="date-cell">{dateLabel(item.boughtAt)}</td><td className="align-right numeric">{new Intl.NumberFormat("hu-HU", { maximumFractionDigits: 4 }).format(item.quantity)} <span className="unit">{isBond ? "Ft névérték" : "db"}</span></td><td className="align-right numeric">{money(item.buyPrice, currency)}{isBond ? " / 1 Ft" : ""}</td><td className="align-right numeric">{money(item.quantity * item.currentPrice, currency)}</td><td className="align-right"><span className={pnl >= 0 ? "pnl-badge pnl-up" : "pnl-badge pnl-down"}>{pnl >= 0 ? "+" : "−"}{Math.abs(cost ? pnl / cost * 100 : 0).toFixed(2)}%</span></td><td><div className="row-actions"><button className="icon-button row-menu" title="Pozíció lezárása" onClick={() => { setCloseTarget(item); setCloseForm({ date: new Date().toISOString().slice(0, 10), price: String(item.currentPrice) }); setModal("close"); }}>✓</button><a className="icon-button row-menu" title="Befektetés szerkesztése" href={"/transactions?edit=" + encodeURIComponent(item.id)}>✎</a><button className="icon-button row-menu delete-action" title="Befektetés törlése" onClick={() => { setDeleteTarget(item); setModal("delete"); }}><Icon name="close" size={15}/></button></div></td></tr>;
               })}</tbody></table>{visible.length === 0 && <div className="empty-state">Itt még nincs aktív befektetés. <button onClick={() => setModal("investment")}>Adj hozzá egyet</button></div>}</div>
@@ -432,10 +477,13 @@ export default function Home() {
       {modal && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-heading"><div><div className="eyebrow">PORTFÓLIÓ KEZELÉSE</div><h2 id="modal-title">{modal === "profile" ? "Új profil létrehozása" : modal === "close" ? "Pozíció lezárása" : modal === "delete" ? "Befektetés törlése" : "Befektetés hozzáadása"}</h2></div><button className="icon-button" onClick={() => setModal(null)} aria-label="Bezárás"><Icon name="close"/></button></div>{modal === "profile" ? <form onSubmit={(event) => { event.preventDefault(); const trimmed = newProfile.trim(); if (trimmed && !profiles.includes(trimmed)) { setProfiles((items) => [...items, trimmed]); setProfile(trimmed); setForm((value) => ({ ...value, profile: trimmed })); } setNewProfile(""); setModal(null); }}><label className="form-label">Profil neve<input autoFocus required maxLength={32} placeholder="esim. Nyugdíj-megtakarítás" value={newProfile} onChange={(event) => setNewProfile(event.target.value)}/></label><div className="modal-actions"><button className="outline-button" type="button" onClick={() => setModal(null)}>Mégse</button><button className="primary-button" type="submit"><Icon name="plus" size={16}/> Profil létrehozása</button></div></form> : modal === "close" && closeTarget ? <form onSubmit={(event) => { event.preventDefault(); setHoldings((items) => items.map((holding) => holding.id === closeTarget.id ? { ...holding, status: "closed", closedAt: closeForm.date, closedPrice: Number(closeForm.price) } : holding)); setModal(null); setCloseTarget(null); }}><p className="close-summary">{closeTarget.name} <span>{closeTarget.ticker} · {closeTarget.profile}</span></p><div className="form-grid"><label className="form-label">Lezárás dátuma<input required type="date" value={closeForm.date} onChange={(event) => setCloseForm({ ...closeForm, date: event.target.value })}/></label><label className="form-label">Eladási ár / egység<input required min="0" step="any" type="number" value={closeForm.price} onChange={(event) => setCloseForm({ ...closeForm, price: event.target.value })}/></label></div><p className="form-note">A pozíció kikerül az aktív összesítőből. A lezárási adatok mentve maradnak az eszközödön.</p><div className="modal-actions"><button className="outline-button" type="button" onClick={() => setModal(null)}>Mégse</button><button className="primary-button" type="submit">Pozíció lezárása</button></div></form> : modal === "delete" && deleteTarget ? <div><p className="close-summary">{deleteTarget.name}<span>{deleteTarget.ticker} · {deleteTarget.profile}</span></p><p className="form-note">A törlés eltávolítja ezt a pozíciót a portfóliódból. Ez a művelet nem vonható vissza.</p><div className="modal-actions"><button className="outline-button" type="button" onClick={() => { setModal(null); setDeleteTarget(null); }}>Mégse</button><button className="danger-button" type="button" onClick={() => { setHoldings((items) => items.filter((holding) => holding.id !== deleteTarget.id)); setModal(null); setDeleteTarget(null); }}>Végleges törlés</button></div></div> : <form onSubmit={addHolding}>
   <div className="form-grid">
     <label className="form-label full-span">Profil<select value={form.profile} onChange={(event) => setForm({ ...form, profile: event.target.value })}>{profiles.map((item) => <option key={item}>{item}</option>)}</select></label>
-    <label className="form-label full-span">Eszköztípus<select value={form.kind} onChange={(event) => { const kind = event.target.value as AssetKind; setForm({ ...form, kind, taxExempt: kind === "Állampapír", name: "", ticker: "", marketSymbol: "", currentPrice: "" }); setAssetQuery(""); setSelectedAsset(null); setAssetSearchError(""); }}><option>Állampapír</option><option>Részvény</option><option>Crypto</option></select></label>
+    <label className="form-label full-span">Eszköztípus<select value={form.kind} onChange={(event) => { const kind = event.target.value as AssetKind; setForm({ ...form, kind, taxExempt: kind === "Állampapír", name: "", ticker: "", marketSymbol: "", currentPrice: "", bondProductId: "", bondType: "", bondSeries: "", bondRate: null, bondRateMin: null, bondRateMax: null, bondRateMode: "fixed", bondCurrency: "HUF" }); setAssetQuery(""); setSelectedAsset(null); setAssetSearchError(""); }}><option>Állampapír</option><option>Részvény</option><option>Crypto</option></select></label>
     {form.kind === "Állampapír" ? <>
-      <label className="form-label">Állampapír neve<input required placeholder="pl. Diszkont Kincstárjegy" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })}/></label>
-      <label className="form-label">Azonosító (opcionális)<input placeholder="pl. DKJ" value={form.ticker} onChange={(event) => setForm({ ...form, ticker: event.target.value })}/></label>
+      <label className="form-label full-span">Hivatalos állampapír-sorozat<select required value={form.bondProductId} onChange={(event) => { const product = bondProducts.find((item) => item.id === event.target.value); if (product) chooseBondProduct(product); else setForm({ ...form, bondProductId: "", name: "", ticker: "", maturity: "", currentPrice: "", buyPrice: "" }); }}><option value="">{bondCatalogLoading ? "Hivatalos sorozatok betöltése…" : "Válassz típust és sorozatot"}</option>{bondProducts.map((item) => <option key={item.id} value={item.id}>{item.type} · {item.series} · lejárat {item.maturityDate} · {item.rate === null ? "kamat/hozam nincs" : `${item.rate.toLocaleString("hu-HU")}%`}{item.currency === "EUR" ? " · EUR" : ""}</option>)}</select></label>
+      {bondCatalogError && <div className="search-error full-span">{bondCatalogError} <a href="/bonds">Állampapír-tervek és forrásinformáció</a></div>}
+      {selectedBondProduct && <div className="selected-asset full-span"><strong>{selectedBondProduct.type} · {selectedBondProduct.series}</strong> · lejárat {selectedBondProduct.maturityDate} · {selectedBondProduct.rateMode === "fixed" ? "fix" : selectedBondProduct.rateMode === "stepped" ? "lépcsős" : selectedBondProduct.rateMode === "discount" ? "diszkont" : "változó"} kamatozás · {selectedBondProduct.rate === null ? "kamatadat nélkül" : `aktuális ${selectedBondProduct.rate.toLocaleString("hu-HU")}%`} · {selectedBondProduct.currency} {selectedBondProduct.currentPrice.toLocaleString("hu-HU", { maximumFractionDigits: 4 })} árfolyam</div>}
+      {selectedBondProduct && <p className="form-note full-span">Meglévő állampapírnál a mennyiség a jelenleg bent lévő névérték legyen, a vásárlási dátumnál pedig az eredeti vétel dátumát add meg. A terv a vásárlástól számolja az összes kamatot, a korábban kifizetett kuponokat is beleszámítva.</p>}
+      {!bondCatalogLoading && !bondCatalogError && bondProducts.length === 0 && <div className="asset-search-message full-span">Az official katalógus nem adott vissza lejáratig futó sorozatot.</div>}
     </> : <div className="market-search full-span">
       <label className="form-label">Keresés a Finnhub eszközei között<input type="search" autoComplete="off" placeholder={form.kind === "Crypto" ? "Coin vagy pár, pl. Bitcoin, BTC/USDT" : "Vállalat neve vagy ticker, pl. Apple, AAPL"} value={assetQuery} onChange={(event) => { setAssetQuery(event.target.value); setSelectedAsset(null); setForm((value) => ({ ...value, name: "", ticker: "", marketSymbol: "", currentPrice: "" })); }}/></label>
       {assetSearchLoading && <div className="asset-search-message">Finnhub-eszközök keresése…</div>}
@@ -447,12 +495,12 @@ export default function Home() {
     <label className="form-label">Vásárlás dátuma<input required type="date" value={form.boughtAt} onChange={(event) => setForm({ ...form, boughtAt: event.target.value })}/></label>
     <label className="form-label">Mennyiség<input required type="number" min="0.00000001" step="any" placeholder={form.kind === "Állampapír" ? "Névérték forintban" : "Darabszám"} value={form.quantity} onChange={(event) => setForm({ ...form, quantity: event.target.value })}/></label>
     <label className="form-label">Vételi ár / egység<input required type="number" min="0.00000001" step="any" placeholder={form.kind === "Állampapír" ? "Ár 1 Ft névértékre" : "Árfolyam"} value={form.buyPrice} onChange={(event) => setForm({ ...form, buyPrice: event.target.value })}/></label>
-    <label className="form-label">Jelenlegi ár<input type="number" min="0" step="any" readOnly={form.kind !== "Állampapír"} placeholder={form.kind === "Állampapír" ? "Kézzel megadható" : selectedAsset ? "Finnhub-adat betöltése…" : "Válassz Finnhub-eszközt"} value={form.currentPrice} onChange={(event) => setForm({ ...form, currentPrice: event.target.value })}/></label>
-    {form.kind === "Állampapír" && <label className="form-label">Lejárat dátuma<input type="date" value={form.maturity} onChange={(event) => setForm({ ...form, maturity: event.target.value })}/></label>}
+    <label className="form-label">Aktuális árfolyam<input type="number" min="0" step="any" readOnly={form.kind !== "Állampapír" || Boolean(selectedBondProduct)} placeholder={form.kind === "Állampapír" ? selectedBondProduct ? "Official sorozatból" : "Válassz sorozatot" : selectedAsset ? "Finnhub-adat betöltése…" : "Válassz Finnhub-eszközt"} value={form.currentPrice} onChange={(event) => setForm({ ...form, currentPrice: event.target.value })}/></label>
+    {form.kind === "Állampapír" && <label className="form-label">Lejárat dátuma<input type="date" readOnly value={form.maturity}/></label>}
     <label className="tax-exempt-toggle full-span"><input type="checkbox" checked={form.taxExempt} onChange={(event) => setForm({ ...form, taxExempt: event.target.checked })}/><span><strong>{"Ad\u00f3mentes"}</strong><small>{"Alapérték: állampapírnál igen, részvénynél és cryptónál nem"}</small></span></label>
   </div>
   <p className="form-note">Részvényeknél és cryptónál Finnhub-találatot választasz; a név, ticker és piaci azonosító automatikusan kitöltődik. A mennyiséget, vételi dátumot és vételi árat te adod meg. Az állampapír aktuális ára kézzel rögzíthető.</p>
-  <div className="modal-actions"><button className="outline-button" type="button" onClick={() => setModal(null)}>Mégse</button><button className="primary-button" type="submit" disabled={form.kind !== "Állampapír" && !selectedAsset}><Icon name="plus" size={16}/> Befektetés mentése</button></div>
+  <div className="modal-actions"><button className="outline-button" type="button" onClick={() => setModal(null)}>Mégse</button><button className="primary-button" type="submit" disabled={form.kind === "Állampapír" ? !selectedBondProduct : !selectedAsset}><Icon name="plus" size={16}/> Befektetés mentése</button></div>
 </form>}</section></div>}
       {saleTarget && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setSaleTarget(null); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="sale-title"><div className="modal-heading"><div><div className="eyebrow">RÉSZLEGES ELADÁS</div><h2 id="sale-title">{saleTarget.name} eladása</h2></div><button className="icon-button" aria-label="Bezárás" onClick={() => setSaleTarget(null)}><Icon name="close"/></button></div><p className="close-summary">{saleTarget.ticker} · {saleTarget.kind}<span>{new Intl.NumberFormat("hu-HU", { maximumFractionDigits: 8 }).format(availableToSell)} egység eladható a kiválasztott profilokban</span></p><form onSubmit={executeSale}><div className="form-grid"><label className="form-label full-span">Profil<select value={saleProfile} onChange={(event) => setSaleProfile(event.target.value)}><option>Mindegyik profil</option>{saleTarget.profiles.map((item) => <option key={item}>{item}</option>)}</select></label><label className="form-label">Eladás dátuma<input required type="date" value={saleForm.date} onChange={(event) => setSaleForm({ ...saleForm, date: event.target.value })}/></label><label className="form-label">Eladott mennyiség<input required type="number" min="0.00000001" max={availableToSell} step="any" value={saleForm.quantity} onChange={(event) => setSaleForm({ ...saleForm, quantity: event.target.value })}/></label><label className="form-label full-span">Eladási ár / egység<input required min="0" step="any" type="number" value={saleForm.price} onChange={(event) => setSaleForm({ ...saleForm, price: event.target.value })}/></label></div><p className="form-note">Az app először a legrégebben vásárolt tételekből vonja le a mennyiséget. Az eladott részek lezárt tranzakcióként megmaradnak a naplóban.</p><div className="modal-actions"><button className="outline-button" type="button" onClick={() => setSaleTarget(null)}>Mégse</button><button className="sell-button" type="submit" disabled={availableToSell <= 0 || !saleForm.quantity || Number(saleForm.quantity) > availableToSell}>Eladás rögzítése</button></div></form></section></div>}
     </main>
