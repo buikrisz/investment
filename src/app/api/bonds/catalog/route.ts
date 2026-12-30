@@ -15,7 +15,7 @@ export type BondProduct = {
   maturityDate: string | null;
   issueDate: string | null;
   currency: "HUF" | "EUR";
-  currentPrice: number;
+  currentPrice: number | null;
   rate: number | null;
   rateMin: number | null;
   rateMax: number | null;
@@ -95,7 +95,7 @@ async function fetchCatalog() {
       .sort((a, b) => a.validFrom.localeCompare(b.validFrom));
     const rawRate = quote.coupon ?? rateRow?.rate ?? null;
     const parsedRate = parseRate(rawRate, parseNumber(rateRow?.rate_val));
-    const price = parseNumber(quote.askPrice) ?? parseNumber(quote.bidPrice) ?? 100;
+    const price = [parseNumber(quote.askPrice), parseNumber(quote.bidPrice)].find((value): value is number => value !== null && value > 0) ?? null;
     const currency = quote.currency === "EUR" ? "EUR" : "HUF";
     const rateMode: BondProduct["rateMode"] = quote.securityType === "DKJ" ? "discount" : quote.securityType === "MÁP Plusz" ? "stepped" : quote.securityType === "FixMÁP" ? "fixed" : "variable";
     products.push({
@@ -106,7 +106,7 @@ async function fetchCatalog() {
       maturityDate,
       issueDate: isoDate(quote.issueDate),
       currency,
-      currentPrice: price / 100,
+      currentPrice: price === null ? null : price / 100,
       rate: parsedRate.rate,
       rateMin: parsedRate.min,
       rateMax: parsedRate.max,

@@ -22,7 +22,7 @@ type Holding = {
   bondRateMode?: "fixed" | "variable" | "stepped" | "discount";
   bondCurrency?: "HUF" | "EUR";
 };
-type BondProduct = { id: string; type: string; series: string; name: string; maturityDate: string | null; issueDate: string | null; currency: "HUF" | "EUR"; currentPrice: number; rate: number | null; rateMin: number | null; rateMax: number | null; rateMode: "fixed" | "variable" | "stepped" | "discount"; rateHistory: Array<{ validFrom: string; validTo: string | null; rate: number }>; underIssue: boolean; tenor: string | null; updatedAt: string };
+type BondProduct = { id: string; type: string; series: string; name: string; maturityDate: string | null; issueDate: string | null; currency: "HUF" | "EUR"; currentPrice: number | null; rate: number | null; rateMin: number | null; rateMax: number | null; rateMode: "fixed" | "variable" | "stepped" | "discount"; rateHistory: Array<{ validFrom: string; validTo: string | null; rate: number }>; underIssue: boolean; tenor: string | null; updatedAt: string };
 type Projection = { holding: Holding; product?: BondProduct; maturity: string; currency: "HUF" | "EUR"; rate: number | null; rateMode: NonNullable<Holding["bondRateMode"]>; maturityValue: number; gain: number; points: Array<{ date: string; value: number; interest: number }> };
 type Portfolio = { profiles: string[]; holdings: Holding[] };
 

@@ -2,14 +2,15 @@ import { NextResponse } from "next/server";
 
 type FinnhubQuote = {
   c: number;
-  d: number;
-  dp: number;
-  h: number;
-  l: number;
-  o: number;
-  pc: number;
-  t: number;
+  d?: number;
+  dp?: number;
+  h?: number;
+  l?: number;
+  o?: number;
+  pc?: number;
+  t?: number;
 };
+
 
 export async function GET(request: Request) {
   const token = process.env.FINNHUB_API_KEY;

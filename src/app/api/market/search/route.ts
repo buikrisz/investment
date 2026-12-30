@@ -43,13 +43,13 @@ export async function GET(request: Request) {
         const display = (item.displaySymbol || item.symbol || "").toUpperCase();
         const pair = display.split(/[/:]/);
         const quote = pair[1];
-        const quoteIsFiat = ["USD", "USDT", "USDC"].includes(quote || "");
+        const quoteIsFiat = quote === "USDT";
         const matches = `${item.description || ""} ${display} ${item.symbol || ""}`.toUpperCase().includes(needle) || pair[0] === coin;
         return quoteIsFiat && matches;
       }).sort((left, right) => {
         const rank = (item: FinnhubSymbol) => {
           const pair = (item.displaySymbol || item.symbol || "").toUpperCase().split(/[/:]/);
-          return pair[0] === coin ? (pair[1] === "USDT" || pair[1] === "USD" ? 0 : 1) : 2;
+          return pair[0] === coin && pair[1] === "USDT" ? 0 : 2;
         };
         return rank(left) - rank(right);
       });
